@@ -41,7 +41,7 @@ use crate::{
         capability::{Capability, Resolution},
         email::{
             envelope::EnvelopePage,
-            flag::{Flag, FlagOp},
+            flag::{Flag, FlagOp, IanaFlag},
             mailbox::{self, Mailbox, MailboxRole},
             outcome::Outcome,
             search::query::SearchEmailsQuery,
@@ -492,27 +492,36 @@ impl EmailClient {
         flags: &[Flag],
         raw: Vec<u8>,
     ) -> Result<Option<String>> {
+        let mailbox = self.resolve_mailbox_id(mailbox)?;
+        let mut flags: Vec<Flag> = flags.to_vec();
+        // Saving into the drafts mailbox implies the draft flag, so that
+        // servers and clients treat the message as an editable draft.
+        if self.role_mailbox_id(&MailboxRole::Drafts)?.as_deref() == Some(mailbox.as_str())
+            && !flags.iter().any(|flag| flag.iana() == Some(IanaFlag::Draft))
+        {
+            flags.push(Flag::from_iana(IanaFlag::Draft));
+        }
+
         let mut capabilities = vec![Capability::MessageAdd];
         capabilities.extend(flags.iter().filter_map(Flag::capability));
         self.require(&capabilities)?;
 
-        let mailbox = self.resolve_mailbox_id(mailbox)?;
         let mailbox = mailbox.as_str();
         match self.storage_mut()? {
             #[cfg(feature = "imap")]
-            BackendClient::Imap(client) => client.add_message(mailbox, flags, raw),
+            BackendClient::Imap(client) => client.add_message(mailbox, &flags, raw),
             #[cfg(feature = "jmap")]
-            BackendClient::Jmap(client) => client.add_message(mailbox, flags, raw),
+            BackendClient::Jmap(client) => client.add_message(mailbox, &flags, raw),
             #[cfg(feature = "maildir")]
-            BackendClient::Maildir(client) => client.add_message(mailbox, flags, raw).map(Some),
+            BackendClient::Maildir(client) => client.add_message(mailbox, &flags, raw).map(Some),
             #[cfg(feature = "mbox")]
-            BackendClient::Mbox(client) => client.add_message(mailbox, flags, raw).map(Some),
+            BackendClient::Mbox(client) => client.add_message(mailbox, &flags, raw).map(Some),
             #[cfg(feature = "pimdir")]
             BackendClient::Pimdir(client) => client
-                .add_message(mailbox, flags, raw)
+                .add_message(mailbox, &flags, raw)
                 .map(|staged| Some(staged.link_id)),
             #[cfg(feature = "gmail")]
-            BackendClient::Gmail(client) => client.add_message(mailbox, flags, raw).map(Some),
+            BackendClient::Gmail(client) => client.add_message(mailbox, &flags, raw).map(Some),
             #[cfg(feature = "msgraph")]
             BackendClient::Msgraph(_) => bail!("Microsoft Graph does not support adding messages"),
             #[cfg(not(backend))]
